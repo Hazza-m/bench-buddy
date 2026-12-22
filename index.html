@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bench Buddy</title>
+<meta name="claude:search" content="A phone-friendly molecular biology bench tool. Mark and label samples on well plates, including a Tianlong extraction plate layout, and calculate agarose gels, dilutions, molarity, PCR master mix and nucleic acid concentration.">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef3f6;--card:#fff;--ink:#132b45;--mut:#566b80;--line:#c3d1dc;--blue:#2747b8;--on:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0e1a27;--card:#172637;--ink:#e6eef5;--mut:#9db0c2;--line:#34495e;--blue:#8aa4ff;--on:#0e1a27;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0e1a27;--card:#172637;--ink:#e6eef5;--mut:#9db0c2;--line:#34495e;--blue:#8aa4ff;--on:#0e1a27;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 'Atkinson Hyperlegible',system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:12px}h1{font-size:1.5rem;margin:4px 0 10px}h2{font-size:1.05rem;margin:0 0 8px}
+nav{display:flex;gap:6px;margin-bottom:10px}nav button{flex:1}
+button,input,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px;min-width:0}
+button[aria-pressed=true]{background:var(--blue);color:var(--on);border-color:var(--blue)}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}.row>*{flex:1}label{display:block;font-size:.85rem;color:var(--mut);flex:1 1 130px}label>*{width:100%;margin-top:2px}#items label{flex:1}
+.out{font-size:1.1rem;font-weight:700;white-space:pre-line}.note{font-size:.85rem;color:var(--mut)}
+#wrap{overflow-x:auto}#plate{display:grid;gap:2px}
+#plate button{padding:0;aspect-ratio:1;border-radius:50%;font-size:9px;overflow:hidden;white-space:nowrap}
+#plate .h{border:0;background:none;font-size:11px;font-weight:700}
+#plate .r{border-radius:3px;color:var(--mut);border-style:dashed}
+#plate button.sel{outline:3px solid var(--blue);outline-offset:-1px}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px}
+#colors button{height:36px;border:3px solid transparent}#colors button[aria-pressed=true]{border-color:var(--ink)}
+ul{padding:0;list-style:none;margin:8px 0}li{padding:3px 0;border-bottom:1px solid var(--line)}
+</style></head><body><main>
+<h1>Bench Buddy</h1>
+<nav id="nav"></nav>
+<div id="p0">
+<section>
+<div class="row"><label>Plate type<select id="type"></select></label><label>Plate or run name<input id="pname" placeholder="e.g. Run 1"></label></div>
+<p class="note" id="hint"></p>
+<div id="view" aria-live="polite" style="border:2px solid var(--blue);border-radius:10px;padding:8px 12px;margin-bottom:8px;min-height:76px;overflow-wrap:anywhere"></div>
+<div id="wrap"><div id="plate"></div></div>
+<div class="row"><label>Sample label<input id="lab" placeholder="Sample ID"></label></div>
+<div class="row" id="colors"></div>
+<div class="row"><button id="save">Label wells</button><button id="del">Clear wells</button><button id="reset">Empty plate</button></div>
+<label><input type="checkbox" id="num" style="width:auto"> Number the labels (ID-1, ID-2…)</label>
+</section>
+<section><h2>Samples on this plate</h2><ul id="list"></ul><button id="copy">Copy list</button></section>
+</div>
+<div id="p1" hidden></div><div id="p2" hidden></div>
+<section><h2>Save as PDF</h2><details id="menu"><summary style="padding:9px 0;cursor:pointer">Choose what to save</summary><button id="allb" style="width:100%">Tick all</button><div id="items"></div><button id="pdf" style="width:100%">Save ticked items in one PDF</button></details><p class="note" id="pmsg" aria-live="polite"></p></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const $=i=>document.getElementById(i),COL=['#3f6fe0','#e8862a','#1c9c8c','#c2447a','#7a55c7','#d4b21f'];
+const T={'96':[8,12],'6':[2,3],'12':[3,4],'24':[4,6],'48':[6,8],'384':[16,24],'Tianlong 96 extraction':[8,12]};
+let S={type:'96',plates:{}},col=COL[0],sel=new Set(),last=null;
+try{S=Object.assign(S,JSON.parse(localStorage.getItem('bench'))||{})}catch(e){}
+const store=()=>{try{localStorage.setItem('bench',JSON.stringify(S))}catch(e){}};
+const P=()=>S.plates[S.type]||(S.plates[S.type]={name:'',w:{}});
+const tl=()=>S.type.startsWith('Tian');
+const REG={2:'W1',3:'W2',4:'–',5:'–',6:'Elu',8:'W1',9:'W2',10:'–',11:'–',12:'Elu'};
+const esc=s=>s.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+function draw(){
+ const [R,C]=T[S.type],g=$('plate');g.innerHTML='';
+ g.style.gridTemplateColumns=`20px repeat(${C},1fr)`;g.style.minWidth=C>12?'700px':'0';
+ const add=(t,cls,fn)=>{const b=document.createElement('button');b.textContent=t;b.className=cls;b.onclick=fn;g.appendChild(b);return b};
+ const ok=c=>!tl()||c==1||c==7;
+ const toggle=ids=>{const all=ids.every(i=>sel.has(i));ids.forEach(i=>all?sel.delete(i):sel.add(i));last=ids.length==1?ids[0]:null;draw()};
+ add('','h');
+ for(let c=1;c<=C;c++)add(c,'h',()=>ok(c)&&toggle([...Array(R)].map((_,r)=>String.fromCharCode(65+r)+c)));
+ for(let r=0;r<R;r++){const L=String.fromCharCode(65+r);
+  add(L,'h',()=>toggle([...Array(C)].map((_,c)=>c+1).filter(ok).map(c=>L+c)));
+  for(let c=1;c<=C;c++){
+   const id=L+c,src=tl()&&(c==6||c==12)?L+(c==6?1:7):id,w=P().w[src];
+   const b=add(w?w.l.slice(0,5):(tl()&&REG[c])||'',ok(c)?'':'r',()=>ok(c)&&toggle([id]));
+   b.setAttribute('aria-label',id+(w?' '+w.l:''));
+   if(w){b.style.background=w.c;b.style.color='#fff';b.style.opacity=src!=id?.6:1}
+   if(sel.has(id))b.classList.add('sel');
+  }}
+ const full=i=>{const t=tl()&&/(6|12)$/.test(i),w=P().w[t?i[0]+(i.slice(1)=='6'?1:7):i];return (w?esc(w.l):'Empty')+(t?' (elution)':'')};
+ const one=sel.has(last)?last:[...sel].pop();
+ $('view').innerHTML=one?`<b style="font-size:1.8rem">${one}</b> <span style="font-size:1.2rem">${full(one)}</span>`+(sel.size>1?`<div class="note">${sel.size} selected: ${[...sel].map(i=>i+' '+full(i)).join(', ')}</div>`:''):'Tap a well to see it here.';
+ $('pname').value=P().name;
+ $('hint').textContent=tl()?'Tap wells in column 1 or 7 to add samples (200 µL). W1/W2 are washes; collect eluate from column 6 or 12. Layout follows Tianlong’s viral DNA/RNA kit (T014H/T060H), so check your kit’s insert.':'Tap wells, or a row letter or column number, then label them. Saved on this device.';
+ const e=Object.entries(P().w).sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true}));
+ $('list').innerHTML=e.map(([i,w])=>`<li><span class="dot" style="background:${w.c}"></span><b>${i}</b> ${esc(w.l)}${tl()?' → elution '+i[0]+(i.slice(1)==1?6:12):''}</li>`).join('')||'<li>No samples yet. Tap a well to start.</li>';
+}
+$('type').innerHTML=Object.keys(T).sort((a,b)=>(parseInt(a)||999)-(parseInt(b)||999)).map(k=>`<option value="${k}">${parseInt(k)?k+'-well':k}</option>`).join('');
+$('type').value=S.type;$('type').onchange=e=>{S.type=e.target.value;sel.clear();store();draw()};
+$('pname').oninput=e=>{P().name=e.target.value;store()};
+COL.forEach((c,i)=>{const b=document.createElement('button');b.style.background=c;b.setAttribute('aria-label','Colour '+(i+1));b.setAttribute('aria-pressed',!i);b.onclick=()=>{col=c;[...$('colors').children].forEach(x=>x.setAttribute('aria-pressed',x==b))};$('colors').appendChild(b)});
+$('save').onclick=()=>{const t=$('lab').value.trim();[...sel].sort((a,b)=>a.slice(1)-b.slice(1)||a.localeCompare(b)).forEach((id,i)=>P().w[id]={l:t?($('num').checked?t+'-'+(i+1):t):id,c:col});sel.clear();store();draw()};
+$('del').onclick=()=>{sel.forEach(i=>delete P().w[i]);sel.clear();store();draw()};
+let arm=0;$('reset').onclick=e=>{const b=e.target;if(!arm){arm=1;b.textContent='Tap again to empty';setTimeout(()=>{arm=0;b.textContent='Empty plate'},3000);return}arm=0;b.textContent='Empty plate';P().w={};sel.clear();store();draw()};
+$('copy').onclick=e=>{const t=P().name+'\n'+Object.entries(P().w).map(([i,w])=>i+'\t'+w.l).join('\n');navigator.clipboard.writeText(t).then(()=>e.target.textContent='Copied',()=>e.target.textContent='Copy not allowed here')};
+
+const f=(n,d=3)=>+n.toFixed(d);
+function calc(page,title,fields,fn,note){
+ const s=document.createElement('section');
+ s.innerHTML=`<h2>${title}</h2><div class="row">${fields.map(([l,v])=>`<label>${l}<input type="number" inputmode="decimal" min="0" value="${v}"></label>`).join('')}</div><div class="out" aria-live="polite"></div><p class="note">${note||''}</p>`;
+ const i=s.querySelectorAll('input'),o=s.querySelector('.out');
+ const run=()=>{const v=[...i].map(x=>x.value===''?NaN:+x.value);o.textContent=fn(...v)};
+ s.oninput=run;$(page).appendChild(s);run();
+}
+const need='Fill in the values.';
+calc('p1','Agarose gel',[['Gel %',1],['Gel volume (mL)',50],['Buffer stock (X)',50],['EtBr µL per 100 mL gel',10]],(p,v,b,s)=>p>=0&&v>0&&b>=1&&s>=0?`Agarose: ${f(p*v/100)} g
+1X buffer: ${f(v/b,2)} mL stock + ${f(v-v/b,2)} mL water
+Ethidium bromide: ${f(v*s/100,2)} µL`:need,'50X for TAE, 10X for TBE. 10 µL per 100 mL assumes a 10 mg/mL stock (1 µg/mL final). Add after the gel cools to about 50–60 °C. Ethidium bromide is a mutagen: wear nitrile gloves and discard as hazardous waste.');
+calc('p2','Dilution (C1V1 = C2V2)',[['Stock concentration',10],['Final concentration',1],['Final volume',100]],(a,b,v)=>a>0&&b>=0&&v>0?(b>a?'Final can’t exceed stock.':`Stock: ${f(b*v/a)}
+Diluent: ${f(v-b*v/a)}`):need,'Use the same concentration units; volumes come out in your final-volume unit.');
+calc('p2','Weigh a solution (molarity)',[['Molarity (M)',1],['Volume (mL)',100],['Molecular weight (g/mol)',58.44]],(m,v,w)=>m>=0&&v>=0&&w>0?`Weigh ${f(m*v*w/1000,4)} g`:need);
+calc('p2','PCR master mix (per reaction, µL)',[['Reactions',8],['Extra %',10],['Reaction volume',20],['2X master mix',10],['Forward primer',0.5],['Reverse primer',0.5],['Template',2]],(n,x,t,m,a,b,d)=>{if(![n,x,t,m,a,b,d].every(q=>q>=0))return need;const w=t-m-a-b-d,k=n*(1+x/100);return w<0?'Components exceed the reaction volume.':`Master mix: ${f(m*k,1)} µL
+Forward: ${f(a*k,1)} µL
+Reverse: ${f(b*k,1)} µL
+Water: ${f(w*k,1)} µL
+Dispense ${f(t-d,2)} µL per tube, then add template.`});
+calc('p2','Nucleic acid from A260',[['A260',0.5],['Dilution factor',1],['Factor (dsDNA 50, RNA 40, ssDNA 33)',50]],(a,d,k)=>a>=0&&d>0&&k>0?`${f(a*d*k,2)} ng/µL`:need,'For a 1 cm path length.');
+calc('p2','Centrifuge: rpm to g',[['rpm',13000],['Rotor radius (cm)',8]],(r,c)=>r>=0&&c>0?`${Math.round(1.118e-5*c*r*r)} × g`:need);
+['Plates','Gel','Calculators'].forEach((n,k)=>{const b=document.createElement('button');b.textContent=n;b.setAttribute('aria-pressed',!k);b.onclick=()=>{[0,1,2].forEach(j=>$('p'+j).hidden=j!=k);[...$('nav').children].forEach(x=>x.setAttribute('aria-pressed',x==b))};$('nav').appendChild(b)});
+try{localStorage.removeItem('bench-logo')}catch(e){}
+draw();
+</script>
+<script>
+function record(keys){
+ const secs=[...document.querySelectorAll('#p1 section,#p2 section')];
+ const pages=[];let c,x,y;
+ const page=()=>{c=document.createElement('canvas');c.width=1240;c.height=1754;x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,1240,1754);pages.push(c);y=80};
+ const text=(t,size=24,bold)=>{if(y>1680)page();x.fillStyle='#000';x.font=(bold?'bold ':'')+size+'px sans-serif';x.textAlign='left';x.fillText(t,70,y,1100);y+=size*1.5};
+ page();text('Bench Buddy sample record',40,1);text('Saved '+new Date().toLocaleString('en-GB'));
+ Object.entries(S.plates).filter(([k])=>keys.includes('p:'+k)).forEach(([k,p],n)=>{
+  if(n)page();const [R,C]=T[k],d=Math.min(1040/C,90);y+=20;text((p.name||'Unnamed plate')+' ('+(parseInt(k)?k+'-well':k)+')',30,1);
+  x.textAlign='center';x.font='20px sans-serif';
+  for(let j=0;j<C;j++)x.fillText(j+1,120+j*d+d/2,y+10);
+  for(let r=0;r<R;r++){const L=String.fromCharCode(65+r),cy=y+20+r*d+d/2;x.fillStyle='#000';x.fillText(L,90,cy+7);
+   for(let j=0;j<C;j++){const w=p.w[L+(j+1)];x.beginPath();x.arc(120+j*d+d/2,cy,d*.45,0,7);x.strokeStyle='#666';x.stroke();
+    if(w){x.fillStyle=w.c;x.fill();x.fillStyle='#fff';x.font='bold '+d*.2+'px sans-serif';x.fillText(w.l,120+j*d+d/2,cy+d*.07,d*.82);x.font='20px sans-serif'}
+    x.fillStyle='#000'}}
+  y+=R*d+70;text('Well and sample',26,1);
+  Object.entries(p.w).sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true})).forEach(([i,w])=>text(i+'   '+w.l+(k.startsWith('Tian')?'   (elution '+i[0]+(i.slice(1)==1?6:12)+')':''),22));
+ });
+ const chosen=secs.filter((e,i)=>keys.includes('c:'+i));
+ if(chosen.length){if(keys.some(k=>k[0]=='p'))page();text('Gel and calculations',34,1)}
+ chosen.forEach(s=>{y+=14;text(s.querySelector('h2').textContent,28,1);
+  s.querySelectorAll('label').forEach(l=>text(l.firstChild.textContent+': '+l.querySelector('input').value,21));
+  s.querySelector('.out').textContent.split('\n').forEach(t=>text(t,23,1))});
+ return pages;
+}
+let dl=null;
+(async()=>{dl=window.claude?await claude.use('downloads'):null})();
+const ticked=new Set();
+async function savePdf(keys,tag){const m=$('pmsg');
+ if(!keys.length){m.textContent='Tick at least one item.';return}
+ try{const doc=new jspdf.jsPDF({unit:'mm',format:'a4'});record(keys).forEach((c,i)=>{if(i)doc.addPage();doc.addImage(c.toDataURL('image/jpeg',.9),'JPEG',0,0,210,297)});
+  const name='bench-'+tag+'-'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.pdf';
+  if(dl){await dl.save({filename:name,data:doc.output('blob')});m.textContent='Saved '+name}else if(!window.claude){doc.save(name);m.textContent='Saved '+name}else m.textContent='Saving isn’t available in this view. Open the tool in Claude and try again.';
+ }catch(e){m.textContent='The PDF wasn’t saved. Try again.'}
+}
+function fill(){
+ const items=Object.entries(S.plates).filter(([k,p])=>Object.keys(p.w).length).map(([k,p])=>['p:'+k,(p.name||'Unnamed plate')+' ('+(parseInt(k)?k+'-well':k)+')']);
+ document.querySelectorAll('#p1 section,#p2 section').forEach((e,i)=>items.push(['c:'+i,e.querySelector('h2').textContent]));
+ const box=$('items');box.innerHTML='';
+ items.forEach(([key,label])=>{const row=document.createElement('div');row.className='row';row.style.flexWrap='nowrap';row.style.alignItems='center';
+  const l=document.createElement('label'),c=document.createElement('input'),b=document.createElement('button');
+  c.type='checkbox';c.style.cssText='width:auto;margin-right:10px';c.checked=ticked.has(key);c.onchange=()=>c.checked?ticked.add(key):ticked.delete(key);
+  l.style.cssText='color:var(--ink);font-size:1rem';l.append(c,label);
+  b.textContent='Save';b.style.flex='0 0 auto';b.setAttribute('aria-label','Save '+label);b.onclick=()=>savePdf([key],key[0]=='p'?'plate':key=='c:0'?'gel':'calc');
+  row.append(l,b);box.append(row)});
+ $('pdf').onclick=()=>savePdf(items.map(i=>i[0]).filter(k=>ticked.has(k)),'selected');
+}
+$('allb').onclick=()=>{$('items').querySelectorAll('input').forEach(c=>{if(!c.checked)c.click()})};
+$('menu').ontoggle=()=>$('menu').open&&fill();
+document.addEventListener('click',e=>{if($('menu').open&&!$('menu').contains(e.target))fill()});
+</script></body></html>
